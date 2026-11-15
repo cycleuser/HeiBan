@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import html
+import math
 import re
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
@@ -134,6 +135,8 @@ class WeChatRenderer:
         self.md = MarkdownIt("gfm-like", {"breaks": True}).enable("table")
         self._list_stack: List[Dict] = []
         self._li_depth = 0
+        self._pending_prefix = ""
+        self._quote_depth = 0
         self.links: List[Tuple[str, str]] = []
 
     # -- helpers ---------------------------------------------------------
@@ -210,15 +213,19 @@ class WeChatRenderer:
             return "</%s>" % tok.tag
         if name == "paragraph_open":
             if self._li_depth:
-                return '<section style="margin:0.2em 0;">'
+                return ""
+            if self._quote_depth:
+                return "<p%s>" % self.s("blockquote_p")
             return "<p%s>" % self.s("p")
         if name == "paragraph_close":
             if self._li_depth:
-                return "</section>"
+                return ""
             return "</p>"
         if name == "blockquote_open":
+            self._quote_depth += 1
             return "<blockquote%s>" % self.s("blockquote")
         if name == "blockquote_close":
+            self._quote_depth = max(0, self._quote_depth - 1)
             return "</blockquote>"
         if name in ("bullet_list_open", "ordered_list_open"):
             ordered = name.startswith("ordered")
@@ -229,16 +236,14 @@ class WeChatRenderer:
             return "</%s>" % ("ol" if info["ordered"] else "ul")
         if name == "list_item_open":
             info = self._list_stack[-1] if self._list_stack else {"ordered": False, "index": 0}
-            depth = max(0, len(self._list_stack) - 1)
             if info["ordered"]:
                 info["index"] += 1
-                marker = "%d." % info["index"]
-                mk = self.s("li_marker_ol")
+                prefix = "%d. " % info["index"]
             else:
-                marker = _BULLETS[depth % len(_BULLETS)]
-                mk = self.s("li_marker_ul")
+                prefix = "• "
+            self._pending_prefix = prefix
             self._li_depth += 1
-            return '<li%s><span%s>%s</span>' % (self.s("li"), mk, marker)
+            return "<li%s>" % self.s("li")
         if name == "list_item_close":
             self._li_depth = max(0, self._li_depth - 1)
             return "</li>"
@@ -299,7 +304,11 @@ class WeChatRenderer:
         buf = []           # 待拼接的行内内容
         for tok in tokens:
             if tok.type == "inline":
-                buf.append(self._inline_children(tok))
+                inner = self._inline_children(tok)
+                if self._pending_prefix:
+                    inner = self._pending_prefix + inner
+                    self._pending_prefix = ""
+                buf.append(inner)
             else:
                 if buf and tok.type.endswith("_close"):
                     out.append("".join(buf)); buf = []
@@ -307,6 +316,53 @@ class WeChatRenderer:
         if buf:
             out.append("".join(buf))
         return "".join(out)
+
+
+# ---------------------------------------------------------------------------
+# 字数与阅读时间
+# ---------------------------------------------------------------------------
+
+_CJK_RANGES = ((0x3040, 0x309F), (0x4E00, 0x9FFF), (0xAC00, 0xD7A3), (0x20000, 0x2EBE0))
+
+
+def count_words(text: str) -> int:
+    """中日韩字符按字计，其余按空白分词，与 doocs/md 的 readingTime 一致。"""
+    def is_cjk(ch: str) -> bool:
+        return any(a <= ord(ch) <= b for a, b in _CJK_RANGES)
+
+    words = 0
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if is_cjk(ch):
+            words += 1
+            i += 1
+            # 跳过紧随其后的标点与空白
+            while i < n and not (text[i].isalnum() or is_cjk(text[i])):
+                i += 1
+            continue
+        if not ch.isspace():
+            j = i
+            while j < n and not text[j].isspace() and not is_cjk(text[j]):
+                j += 1
+            words += 1
+            i = j
+            continue
+        i += 1
+    return words
+
+
+def reading_time_block(markdown_text: str, renderer, words_per_minute: int = 275) -> str:
+    """顶部「字数 + 预计阅读时间」，样式与正文引用块一致。"""
+    words = count_words(markdown_text)
+    if not words:
+        return ""
+    minutes = max(1, math.ceil(round(words / words_per_minute, 2)))
+    text = "字数 %d，阅读大约需 %d 分钟" % (words, minutes)
+    return (
+        '<blockquote%s><p%s>%s</p></blockquote>'
+        % (renderer.s("blockquote"), renderer.s("blockquote_p"), text)
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -321,8 +377,10 @@ def convert_markdown(
     with_math: bool = True,
     link_footnotes: bool = True,
     math_mode: str = "svg",
+    show_reading_time: bool = True,
 ) -> Tuple[str, Dict]:
     """返回 (html 片段, 统计信息)。"""
+    plain_text = text
     store = MathStore()
     body_md = extract_math(text, store)
 
@@ -370,8 +428,12 @@ def convert_markdown(
     if link_footnotes and renderer.links:
         body += _link_footnotes(renderer.links, renderer)
 
+    if show_reading_time:
+        body = reading_time_block(plain_text, renderer) + body
+
     container = '<section%s>' % renderer.s("container")
     body = container + body + "</section>"
+    stats["words"] = count_words(plain_text)
     return body, stats
 
 
@@ -398,9 +460,10 @@ def _link_footnotes(links: List[Tuple[str, str]], renderer: WeChatRenderer) -> s
 
 
 def convert_file(path: str, theme: str = DEFAULT_THEME, *, with_math: bool = True,
-                 math_mode: str = "svg"):
+                 math_mode: str = "svg", show_reading_time: bool = True):
     with open(path, encoding="utf-8") as f:
         text = f.read()
     # 去掉 markdown 顶部的元信息块（Title: / Date: 之类），公众号不需要
     text = re.sub(r"\A(?:[A-Za-z]+:\s.*\n)+\s*", "", text)
-    return convert_markdown(text, theme, with_math=with_math, math_mode=math_mode)
+    return convert_markdown(text, theme, with_math=with_math, math_mode=math_mode,
+                            show_reading_time=show_reading_time)

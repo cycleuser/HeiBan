@@ -51,8 +51,16 @@ def test_math_extraction_protects_code():
 
 
 def test_themes():
-    assert set(theme_names()) == {"green", "black", "minimal"}
+    assert set(theme_names()) == {"default", "green", "black", "minimal"}
     assert "plain" in THEMES and "plain" not in theme_names()
+
+
+def test_reading_time_block():
+    html, stats = convert_markdown("这是一段中文，用来测试字数。\n\n再来一句。\n")
+    assert "阅读大约需" in html
+    assert stats["words"] >= 10
+    html2, _ = convert_markdown("文字", show_reading_time=False)
+    assert "阅读大约需" not in html2
 
 
 def test_link_footnotes():

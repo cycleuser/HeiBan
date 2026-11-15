@@ -65,6 +65,7 @@ _SHELL = Template("""<!DOCTYPE html>
   <span class="stat">公式：</span>
   <button data-mode="svg" class="${mode_svg}">SVG</button>
   <button data-mode="png" class="${mode_png}">图片</button>
+  <button id="count">字数：开</button>
   <button id="copy">复制公众号 HTML</button>
   <a class="btn" id="dl" href="/download?theme=${theme}" download>下载 HTML</a>
 </header>
@@ -145,6 +146,14 @@ document.querySelectorAll("button[data-mode]").forEach(btn => {
   });
 });
 
+let showCount = true;
+document.getElementById("count").addEventListener("click", async () => {
+  showCount = !showCount;
+  document.getElementById("count").textContent = "字数：" + (showCount ? "开" : "关");
+  await fetch("/count?on=" + (showCount ? 1 : 0));
+  document.getElementById("right").src = "/right?theme=" + theme;
+});
+
 document.getElementById("copy").addEventListener("click", copyRich);
 </script>
 </body></html>
@@ -157,6 +166,7 @@ class _Store:
     def __init__(self, path: str, math_mode: str = "svg"):
         self.path = path
         self.math_mode = math_mode
+        self.show_count = True
         self.title = os.path.splitext(os.path.basename(path))[0]
         self.cache: Dict[str, Tuple[str, Dict, float]] = {}
         self.plain: Optional[Tuple[str, Dict, float]] = None
@@ -167,7 +177,8 @@ class _Store:
             if not refresh and theme in self.cache:
                 return self.cache[theme]
             t0 = time.time()
-            body, stats = convert_file(self.path, theme, math_mode=self.math_mode)
+            body, stats = convert_file(self.path, theme, math_mode=self.math_mode,
+                                       show_reading_time=self.show_count)
             stats["seconds"] = round(time.time() - t0, 2)
             self.cache[theme] = (body, stats, time.time())
             return self.cache[theme]
@@ -181,7 +192,7 @@ class _Store:
 
                 with open(self.path, encoding="utf-8") as f:
                     text = f.read()
-                body, stats = convert_markdown(text, "plain")
+                body, stats = convert_markdown(text, "plain", show_reading_time=False)
                 stats["seconds"] = round(time.time() - t0, 2)
                 self.plain = (body, stats, time.time())
             return self.plain
@@ -262,6 +273,11 @@ def make_handler(store: _Store):
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
+            elif parsed.path == "/count":
+                on = (qs.get("on") or ["1"])[0] == "1"
+                store.show_count = on
+                store.cache.clear()
+                self._send(200, b"ok", "text/plain; charset=utf-8")
             elif parsed.path == "/mode":
                 m = (qs.get("mode") or ["svg"])[0]
                 if m in ("svg", "png"):
