@@ -208,3 +208,4 @@ __marimo__/
 .DS_Store
 wechat.md
 /test_output
+tools/mathjax/node_modules/

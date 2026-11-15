@@ -134,3 +134,26 @@ GPL-3.0-or-later
 
 - 项目地址：https://github.com/cycleuser/HeiBan
 - 问题反馈：https://github.com/cycleuser/HeiBan/issues
+
+## 公众号排版（新增）
+
+把 Markdown 转成可直接粘贴到微信编辑器的 HTML，并在浏览器里左右对照效果。
+
+```bash
+python3 -m heiban.wechat "path/to/article.md"
+# 打开 http://127.0.0.1:随机端口 ：左边原始渲染，右边公众号效果
+```
+
+转换策略与 doocs/md 一致，针对公众号编辑器的限制做了这些处理：
+
+- **样式内联**：`<style>`、`<script>`、`class` 都会被编辑器丢掉，所有样式写成 `style=""`
+- **公式转 SVG**：用 mathjax-full 把 LaTeX 渲染成内联 `<svg>`，粘贴后不会丢；公式去重，重复出现的只渲染一次
+- **列表自绘序号**：`<ul>/<ol>` 的原生标记常丢失，改成 `<span>` 画圆点与数字
+- **代码高亮内联**：Pygments 输出带 `style` 的 `<span>`，不依赖外部 CSS
+- **参考链接**：正文里的外链在文末统一编号列出
+- **三套主题**：默认绿、优雅黑、极简，可切换后重新复制
+
+复制按钮走 `contenteditable` + `document.execCommand('copy')`，在点击事件里触发，
+不会触发浏览器 “Clipboard write was blocked due to lack of user activation”。
+
+依赖：`node` + `tools/mathjax`（仓库内已带 `mathjax-full`）；没有 node 时退回 LaTeX→PNG。
